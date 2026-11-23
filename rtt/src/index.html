@@ -193,6 +193,29 @@ th{background:var(--soft);font-weight:700;position:sticky;top:0}
   #rep-preview,#rep-preview *{visibility:visible}
   #rep-preview{position:absolute;left:0;top:0;width:100%}
 }
+/* Gate picker: type to filter the station's gate list; push gates carry a PUSH badge */
+.gsel{position:relative}
+.gsugg{position:absolute;left:0;right:0;top:100%;z-index:6;max-height:260px;box-shadow:0 8px 20px rgba(0,0,0,.15)}
+.gsugg button{min-height:42px;padding:8px 12px}
+.gsugg button[aria-selected="true"]{background:var(--soft);font-weight:700}
+.pg{display:inline-block;font:700 11px/1 var(--body);letter-spacing:.04em;padding:3px 6px;border-radius:3px;background:var(--push);color:#fff;vertical-align:middle}
+.gx{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-top:10px}
+.gx:empty{display:none}
+.gx .gname2{font:700 20px/1 var(--cond)}
+.gx .gcount{color:var(--muted);font-size:14px}
+.gpf{display:inline-flex;align-items:center;gap:8px;margin:0;padding:6px 12px;min-height:38px;border:2px solid var(--ink);border-radius:4px;background:var(--panel);font-weight:600;font-size:14px;cursor:pointer}
+.gpf input{width:18px;height:18px;min-height:0;margin:0;padding:0;accent-color:var(--ok);cursor:pointer}
+.gx.push{padding:8px 10px;border:1px solid var(--push);border-left:4px solid var(--push);border-radius:4px;background:color-mix(in srgb,var(--push) 8%,transparent)}
+.gx .pnote{flex-basis:100%;font-size:13px;color:var(--muted);margin:0}
+/* Progress grid: gate columns are short, so they stay horizontal */
+.mx th.gcol{text-align:center;padding:8px 6px;font-weight:700}
+.gsel-bar{display:flex;gap:10px;align-items:end;flex-wrap:wrap;margin-bottom:12px}
+.gsel-bar .seg{flex:0 1 420px}
+/* Editing a submission in the All submissions list */
+.sub-card.editing{border-left-width:4px;padding:14px}
+.sub-card.editing h2{margin-bottom:12px}
+.sc-right .link.ed{color:var(--arr)}
+.gtbl{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:0 18px}
 .sc-top{display:flex;justify-content:space-between;gap:10px;align-items:center;flex-wrap:wrap}
 .sc-top .name{color:var(--ink);font-weight:700;font-size:16px;padding:0;text-align:left}
 .sc-top small{color:var(--muted)}
@@ -267,7 +290,7 @@ async function api(path, opts = {}, tries = 0) {
   return data;
 }
 
-let ME = null, TASKS = [], TMAP = {}, EMPS = [];
+let ME = null, TASKS = [], TMAP = {}, EMPS = [], GATES = [], GMAP = {};
 const SUM = {};                 // summary cache per employee id
 const $ = s => document.querySelector(s), app = $('#app');
 const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -295,12 +318,98 @@ const phName = p => PH[p] || p;
 const lsGet = k => { try { return localStorage.getItem(k) || ''; } catch (e) { return ''; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
 
+/* ---------- GATES ---------- */
+// The gate list for this program and station (from api/src/gateList.js). With no list, Gate stays a free-text box.
+const gNorm = v => String(v || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const isPushGate = g => !!(GMAP[String(g || '').toUpperCase()] || {}).push;
+const PGB = '<span class="pg" title="Needs a push-out">PUSH</span>';
+function setGates(list) { GATES = Array.isArray(list) ? list.filter(g => g && g.code) : []; GMAP = Object.fromEntries(GATES.map(g => [g.code, g])); }
+// Proficiency worked out from a trainee's records (oldest mark wins). skip = a submission being edited, so it doesn't count against itself.
+function taskPf(s, skip) {
+  const pf = {}; if (!s) return pf;
+  for (let i = s.records.length - 1; i >= 0; i--) { const r = s.records[i]; if (r.prof && !(skip && r.grp === skip) && !pf[r.task]) pf[r.task] = { date: r.date, trainer: r.trainer }; }
+  return pf;
+}
+// Turns at each gate (one per submission) and when they were first marked proficient there
+function gateStats(s, skip) {
+  const n = {}, pf = {}, seen = new Set(); if (!s) return { n, pf };
+  for (let i = s.records.length - 1; i >= 0; i--) {
+    const r = s.records[i], g = String(r.gate || '').toUpperCase();
+    if (skip && r.grp === skip) continue;
+    const k = (r.grp || r.id) + '|' + g;
+    if (!seen.has(k)) { seen.add(k); n[g] = (n[g] || 0) + 1; }
+    if (r.gprof && !pf[g]) pf[g] = { date: r.date, trainer: r.trainer };
+  }
+  return { n, pf };
+}
+function gateField(id, val) {
+  return GATES.length
+    ? `<div class="gsel"><input id="${id}" value="${esc(val)}" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="characters" placeholder="Type to search" role="combobox" aria-autocomplete="list" aria-expanded="false"><div class="sugg gsugg" hidden></div></div>`
+    : `<input id="${id}" value="${esc(val)}" autocapitalize="characters">`;
+}
+// Type-to-search gate picker. st.gate only takes a gate from the list (or keeps a saved gate that's no longer on it). onPick runs when it changes.
+function bindGate(inp, st, onPick) {
+  if (!GATES.length) { inp.addEventListener('input', ev => { st.gate = ev.target.value.toUpperCase(); }); return; }
+  const box = inp.nextElementSibling;
+  const hide = () => { box.hidden = true; inp.setAttribute('aria-expanded', 'false'); };
+  const pick = code => { hide(); inp.value = code; if (st.gate !== code) { st.gate = code; st.gprof = false; onPick(); } };
+  const show = all => {
+    const v = all ? '' : gNorm(inp.value), starts = [], has = [];
+    GATES.forEach(g => { const c = gNorm(g.code); if (!v || c.startsWith(v)) starts.push(g); else if (c.includes(v)) has.push(g); });
+    const hits = starts.concat(has);
+    box.innerHTML = hits.length ? hits.map(g => `<button type="button" data-gp="${esc(g.code)}" aria-selected="${g.code === st.gate}"><span>${esc(g.code)}</span>${g.push ? PGB : ''}</button>`).join('')
+      : `<div class="empty" style="padding:14px">No gate matches “${esc(inp.value.trim())}”.</div>`;
+    box.hidden = false; inp.setAttribute('aria-expanded', 'true');
+    box.querySelectorAll('[data-gp]').forEach(b => { b.onmousedown = ev => ev.preventDefault(); b.onclick = () => pick(b.dataset.gp); });
+    const cur = box.querySelector('[aria-selected="true"]'); if (cur && all) box.scrollTop = cur.offsetTop - 40;
+  };
+  const leave = () => setTimeout(() => {
+    if (document.activeElement === inp || box.contains(document.activeElement)) return;
+    hide();
+    const v = inp.value.trim();
+    if (!v) { if (st.gate) { st.gate = ''; st.gprof = false; onPick(); } return; }
+    if (v.toUpperCase() === st.gate) { inp.value = st.gate; return; }
+    const exact = GATES.find(g => gNorm(g.code) === gNorm(v));
+    if (exact) pick(exact.code);
+    else { inp.value = st.gate; toast(`“${v}” isn’t on the gate list. Pick a gate from the list.`); }
+  }, 250);
+  inp.addEventListener('focus', () => show(true));
+  inp.addEventListener('input', () => show(false));
+  inp.addEventListener('blur', leave);
+  box.addEventListener('focusout', leave);
+  inp.addEventListener('keydown', ev => {
+    const first = box.querySelector('[data-gp]');
+    if (ev.key === 'Enter') { ev.preventDefault(); if (first && !box.hidden) pick(first.dataset.gp); }
+    else if (ev.key === 'Escape') { hide(); inp.value = st.gate; }
+    else if (ev.key === 'ArrowDown' && first) { ev.preventDefault(); if (box.hidden) show(true); box.querySelector('[data-gp]').focus(); }
+  });
+  box.addEventListener('keydown', ev => {
+    const b = ev.target.closest('[data-gp]'); if (!b) return;
+    if (ev.key === 'ArrowDown' && b.nextElementSibling) { ev.preventDefault(); b.nextElementSibling.focus(); }
+    else if (ev.key === 'ArrowUp') { ev.preventDefault(); (b.previousElementSibling || inp).focus(); }
+    else if (ev.key === 'Escape') { inp.focus(); hide(); }
+  });
+}
+// Under the gate: PUSH badge, turns at this gate, and the Proficient check (or ★ if they already are)
+function gateExtra(box, st, s, skip) {
+  const g = GMAP[st.gate];
+  if (!box) return;
+  if (!g) { box.className = 'gx'; box.innerHTML = ''; return; }
+  const { n, pf } = gateStats(s, skip), p = st.eid ? pf[g.code] : null, k = n[g.code] || 0;
+  box.className = 'gx' + (g.push ? ' push' : '');
+  box.innerHTML = `<span class="gname2">${esc(g.code)}</span>${g.push ? PGB : ''}
+    ${st.eid ? `<span class="gcount">${skip ? `${k} other turn${k === 1 ? '' : 's'} here` : `${k}× at this gate so far`}</span>` : ''}
+    ${st.eid ? (p ? `<span class="pfb">★ Proficient at ${esc(g.code)} since ${fmtD(p.date)}</span>` : `<label class="gpf"><input type="checkbox" data-gpf ${st.gprof ? 'checked' : ''}>Proficient at ${esc(g.code)}</label>`) : ''}
+    ${g.push ? '<p class="pnote">Push gate: verify the push-out here before sign-off.</p>' : ''}`;
+  const cb = box.querySelector('[data-gpf]'); if (cb) cb.onchange = () => { st.gprof = cb.checked; };
+}
+
 /* ---------- LOG ---------- */
 let F = null, TODAY = [];
 function freshForm(keep) {
   const p = F || {};
   F = { date: keep ? p.date : today(), eid: '', week: '1', gate: keep ? p.gate : '', flight: keep ? p.flight : '',
-        tail: keep ? p.tail : '', io: keep ? p.io : 'OUT', tasks: new Set(), prof: new Set(), notes: '' };
+        tail: keep ? p.tail : '', io: keep ? p.io : 'OUT', tasks: new Set(), prof: new Set(), gprof: false, notes: '' };
 }
 async function loadToday() {
   try {
@@ -335,10 +444,10 @@ function vLog() {
    </div>
    <div>
     <div class="grid g4">
-     <div><label for="f-gate">Gate</label><input id="f-gate" value="${esc(F.gate)}" autocapitalize="characters"></div>
+     <div><label for="f-gate">Gate${GATES.length ? ' / spot' : ''}</label>${gateField('f-gate', F.gate)}</div>
      <div><label for="f-flight">Flight #</label><input id="f-flight" inputmode="numeric" value="${esc(F.flight)}"></div>
      <div><label for="f-tail">Tail number</label><input id="f-tail" value="${esc(F.tail)}" autocapitalize="characters"></div>
-    </div><div>
+    </div><div class="gx" id="f-gx"></div><div>
    <div id="tasks"></div>
    <div><label for="f-notes">Notes (optional)</label><textarea id="f-notes" maxlength="500">${esc(F.notes)}</textarea></div>
    <p class="err" id="f-err" role="alert"></p>
@@ -347,9 +456,11 @@ function vLog() {
     <button class="btn sec" id="save-done">Submit and start a new flight</button>
    </div>
   </div>`;
-  renderTasks(s);
+  renderTasks($('#tasks'), F, s);
+  gateExtra($('#f-gx'), F, s);
   const bind = (id, k, up) => $(id).addEventListener('input', ev => { F[k] = up ? ev.target.value.toUpperCase() : ev.target.value; });
-  bind('#f-gate', 'gate', 1); bind('#f-flight', 'flight', 1); bind('#f-tail', 'tail', 1); bind('#f-notes', 'notes');
+  bindGate($('#f-gate'), F, () => gateExtra($('#f-gx'), F, F.eid ? SUM[F.eid] : null));
+  bind('#f-flight', 'flight', 1); bind('#f-tail', 'tail', 1); bind('#f-notes', 'notes');
   $('#f-date').onchange = async ev => { F.date = ev.target.value; await loadToday(); vLog(); };
   app.querySelectorAll('[data-week]').forEach(b => b.onclick = () => { F.week = b.dataset.week; vLog(); });
   app.querySelectorAll('[data-io]').forEach(b => b.onclick = () => { F.io = b.dataset.io; vLog(); });
@@ -359,28 +470,30 @@ function vLog() {
   nm.addEventListener('keydown', ev => { if (ev.key === 'Enter') { ev.preventDefault(); $('#sugg').hidden = true; pickName(nm.value); } });
   $('#save-next').onclick = () => submit(true); $('#save-done').onclick = () => submit(false);
 }
-function renderTasks(s) {
-  const box = $('#tasks');
-  const c = s ? s.counts : {}, pf = (s && s.proficient) || {};
-  const list = TASKS.filter(t => t.phase === F.io);
-  const other = TASKS.filter(t => t.phase !== F.io && F.tasks.has(t.code));
+// Task chips for one part of the turn. st is the form's state (F, or the submission being edited); skip is the submission being edited.
+function renderTasks(box, st, s, skip) {
+  const c = s ? s.counts : {}, pf = st.eid ? taskPf(s, skip) : {};
+  const list = TASKS.filter(t => t.phase === st.io);
+  const other = TASKS.filter(t => t.phase !== st.io && st.tasks.has(t.code));
+  const gone = [...st.tasks].filter(code => !TMAP[code]);
   // A selected task shows a Proficient checkbox underneath, unless they're already proficient at it
-  box.innerHTML = `<div class="phase"><i style="background:var(${PHVAR[F.io]})"></i>${phName(F.io)} tasks completed</div>
-   <div class="tasks">${list.map(t => { const on = F.tasks.has(t.code), ask = on && F.eid && !pf[t.code];
-     return `<div class="chipw ${on ? 'on' : ''} ${ask ? 'has-pf' : ''}"><button class="chip" data-t="${t.code}" aria-pressed="${on}"><span class="l">${esc(t.label)}${pf[t.code] ? '<br><span class="pfb">★ Proficient</span>' : ''}</span>${F.eid ? `<span class="n">${c[t.code] || 0}×</span>` : ''}</button>
-       ${ask ? `<label class="profck"><input type="checkbox" data-pf="${t.code}" ${F.prof.has(t.code) ? 'checked' : ''}>Proficient</label>` : ''}</div>`; }).join('')}</div>
-   ${other.length ? `<p class="hint">Also selected from another part of the turn: ${other.map(t => esc(t.label) + ' (' + phName(t.phase).toLowerCase() + ')' + (F.prof.has(t.code) ? ' ★ proficient' : '')).join(', ')}</p>` : ''}
-   <p class="hint">${F.eid ? 'Numbers show how many times this team member has done each task so far. Tick Proficient under a task when they can do it on their own.' : 'Pick a team member to see how many times they’ve done each task.'}</p>`;
+  box.innerHTML = `<div class="phase"><i style="background:var(${PHVAR[st.io]})"></i>${phName(st.io)} tasks completed</div>
+   <div class="tasks">${list.map(t => { const on = st.tasks.has(t.code), ask = on && st.eid && !pf[t.code];
+     return `<div class="chipw ${on ? 'on' : ''} ${ask ? 'has-pf' : ''}"><button type="button" class="chip" data-t="${t.code}" aria-pressed="${on}"><span class="l">${esc(t.label)}${pf[t.code] ? '<br><span class="pfb">★ Proficient</span>' : ''}</span>${st.eid ? `<span class="n">${c[t.code] || 0}×</span>` : ''}</button>
+       ${ask ? `<label class="profck"><input type="checkbox" data-pf="${t.code}" ${st.prof.has(t.code) ? 'checked' : ''}>Proficient</label>` : ''}</div>`; }).join('')}</div>
+   ${other.length ? `<p class="hint">Also selected from another part of the turn: ${other.map(t => esc(t.label) + ' (' + phName(t.phase).toLowerCase() + ')' + (st.prof.has(t.code) ? ' ★ proficient' : '')).join(', ')}</p>` : ''}
+   ${gone.length ? `<p class="hint">Also on this submission (no longer on the task list): ${gone.map(esc).join(', ')}</p>` : ''}
+   <p class="hint">${st.eid ? 'Numbers show how many times this team member has done each task so far. Tick Proficient under a task when they can do it on their own.' : 'Pick a team member to see how many times they’ve done each task.'}</p>`;
   box.querySelectorAll('.chip').forEach(b => b.onclick = () => {
     const id = b.dataset.t;
-    if (F.tasks.has(id)) { F.tasks.delete(id); F.prof.delete(id); } else F.tasks.add(id);
-    renderTasks(s);
+    if (st.tasks.has(id)) { st.tasks.delete(id); st.prof.delete(id); } else st.tasks.add(id);
+    renderTasks(box, st, s, skip);
     const nb = box.querySelector(`.chip[data-t="${id}"]`); if (nb) nb.focus();
   });
-  box.querySelectorAll('[data-pf]').forEach(cb => cb.onchange = () => { cb.checked ? F.prof.add(cb.dataset.pf) : F.prof.delete(cb.dataset.pf); });
+  box.querySelectorAll('[data-pf]').forEach(cb => cb.onchange = () => { cb.checked ? st.prof.add(cb.dataset.pf) : st.prof.delete(cb.dataset.pf); });
 }
 async function chooseEmp(id) {
-  if (F.eid !== id) F.prof.clear();
+  if (F.eid !== id) { F.prof.clear(); F.gprof = false; }
   F.eid = id;
   try { const s = await summary(id, true); F.week = guessWeek(s); } catch (e) { fail(e); }
   vLog();
@@ -428,12 +541,14 @@ async function submit(keep) {
   const err = $('#f-err');
   const miss = [!F.eid && 'team member', !F.date && 'date', !F.gate && 'gate', !F.flight && !F.tail && 'flight # or tail number', !F.tasks.size && 'at least one task'].filter(Boolean);
   if (miss.length) { err.textContent = 'Still needed: ' + miss.join(', ') + '.'; return; }
+  if (GATES.length && !GMAP[F.gate]) { err.textContent = 'Pick the gate from the list.'; return; }
   app.querySelectorAll('.actions .btn').forEach(b => b.disabled = true);
   try {
-    const n = F.tasks.size, who = nameOf(empBy(F.eid)), proficient = [...F.prof].filter(t => F.tasks.has(t));
-    await api('entries', { method: 'POST', body: { date: F.date, employeeId: F.eid, week: Number(F.week), phase: F.io, gate: F.gate, flight: F.flight, tail: F.tail, notes: F.notes, tasks: [...F.tasks], proficient } });
+    const n = F.tasks.size, who = nameOf(empBy(F.eid)), proficient = [...F.prof].filter(t => F.tasks.has(t)), gateProficient = !!(F.gprof && GMAP[F.gate]);
+    await api('entries', { method: 'POST', body: { date: F.date, employeeId: F.eid, week: Number(F.week), phase: F.io, gate: F.gate, flight: F.flight, tail: F.tail, notes: F.notes, tasks: [...F.tasks], proficient, gateProficient } });
     delete SUM[F.eid]; PROG = null; lastPick = '';
-    toast(`Submitted ${n} task${n > 1 ? 's' : ''} for ${who}` + (proficient.length ? ` (${proficient.length} marked proficient)` : ''));
+    const extra = [proficient.length && `${proficient.length} marked proficient`, gateProficient && `proficient at ${F.gate}`].filter(Boolean);
+    toast(`Submitted ${n} task${n > 1 ? 's' : ''} for ${who}` + (extra.length ? ` (${extra.join(', ')})` : ''));
     freshForm(keep); await loadToday(); vLog(); if (keep) $('#f-name').focus();
   } catch (e) {
     err.textContent = e.message; app.querySelectorAll('.actions .btn').forEach(b => b.disabled = false);
@@ -441,10 +556,13 @@ async function submit(keep) {
 }
 
 /* ---------- VIEW SUBMISSIONS ---------- */
-let vmode = 'Team Member', scope = 'mine', sel = null, q = '', open = null, PROG = null, editing = false;
+let vmode = 'Team Member', scope = 'mine', sel = null, q = '', open = null, PROG = null, GPROG = {}, editing = false;
 async function loadProg() {
-  const rows = await api('progress'); PROG = {};
+  const [rows, grows] = await Promise.all([api('progress'), GATES.length ? api('progress?by=gate').catch(() => []) : []]);
+  PROG = {}; GPROG = {};
   rows.forEach(r => { const p = PROG[r.eid] = PROG[r.eid] || { _t: 0, _p: {} }; p[r.task] = r.n; p._t += r.n; if (r.p) p._p[r.task] = 1; });
+  // Turns per gate (one per submission) and whether they're proficient there
+  grows.forEach(r => { if (!r.gate) return; const p = GPROG[r.eid] = GPROG[r.eid] || { _p: {} }; p[r.gate] = (p[r.gate] || 0) + r.n; if (r.p) p._p[r.gate] = 1; });
 }
 const profCount = id => TASKS.filter(t => ((PROG[id] || {})._p || {})[t.code]).length;
 const mineOnly = list => scope === 'mine' ? list.filter(e => (e.trainerEmails || []).includes(ME.email)) : list;
@@ -502,9 +620,10 @@ async function detail() {
   d.innerHTML = `<button class="link back" id="back">‹ All Team Members</button>
    <div class="who" style="margin-top:0"><span class="sign">${esc(e.last.toUpperCase())}, ${esc(e.first.toUpperCase())}</span><span class="sign y">ID ${esc(e.id)}</span></div>
    <div class="stats"><div><b>${done} of ${TASKS.length}</b><span>tasks done at least once</span></div><div><b>${nprof} of ${TASKS.length}</b><span>tasks proficient</span></div><div><b>${rs.length}</b><span>tasks logged</span></div>
-   <div><b>${fmtD(s.firstDate)}</b><span>first logged</span></div><div><b>Week ${guessWeek(s)}</b><span>current</span></div></div>
+   <div><b>${fmtD(s.firstDate)}</b><span>first logged</span></div><div><b>Week ${guessWeek(s)}</b><span>current</span></div>${pushStat(s)}</div>
    <p class="hint" style="margin-bottom:14px">Trained by ${s.trainers.map(esc).join(', ') || 'no one yet'}. Tap a task to see each time it was done. ★ marks tasks they’re proficient at.</p>
    <div class="grid g2" style="gap:24px">${phases().map(p => `<div><div class="phase"><i style="background:var(${PHVAR[p]})"></i>${phName(p)}</div><div class="prog">${sec(p)}</div></div>`).join('')}</div>
+   ${gateSection(s)}
    <div class="actions sm"><button class="btn sm" id="log-this">Submit tasks for ${esc(e.first)}</button><button class="btn sec sm" id="see-subs">See ${esc(e.first)}’s submissions</button>${e.active ? `<button class="btn sec sm" id="finish-emp">Move to Completed</button>` : ''}${ME.isAdmin ? '<button class="btn sec sm" id="edit-emp">Edit Team Member</button>' : ''}</div>
    <div id="edit-box"></div>`;
   $('#back').onclick = () => { sel = null; oneView(); window.scrollTo(0, 0); };
@@ -534,6 +653,27 @@ async function detail() {
   };
 }
 
+// Push gates done, for the stats row (only where the station has a gate list)
+function pushStat(s) {
+  const push = GATES.filter(g => g.push); if (!push.length) return '';
+  const { n } = gateStats(s);
+  return `<div><b>${push.filter(g => n[g.code]).length} of ${push.length}</b><span>push gates done</span></div>`;
+}
+// Gates on one Team Member's record: push gates first, regular gates folded away
+function gateSection(s) {
+  if (!GATES.length) return '';
+  const { n, pf } = gateStats(s);
+  const row = g => { const k = n[g.code] || 0, p = pf[g.code];
+    return `<div class="prow ${k ? '' : 'zero'} ${p ? 'prof' : ''}" style="cursor:default"><span class="lab">${esc(g.code)}${p ? ' <span class="pfb">★</span>' : ''}${p ? `<br><small class="last">Proficient ${fmtD(p.date)}</small>` : ''}</span><span class="cnt">${k}×</span></div>`; };
+  const push = GATES.filter(g => g.push), reg = GATES.filter(g => !g.push);
+  const done = l => l.filter(g => n[g.code]).length, prof = l => l.filter(g => pf[g.code]).length;
+  return `${push.length ? `<div class="phase" style="margin-top:26px"><i style="background:var(--push)"></i>Push gates &amp; spots</div>
+    <p class="hint" style="margin:0 0 6px">${done(push)} of ${push.length} done, ${prof(push)} proficient. Each number is how many turns they’ve worked there.</p>
+    <div class="prog gtbl">${push.map(row).join('')}</div>` : ''}
+    ${reg.length ? `<details style="margin-top:16px"><summary class="phase" style="cursor:pointer;display:list-item">Regular gates <small style="font:500 14px var(--body);color:var(--muted)">${done(reg)} of ${reg.length} done, ${prof(reg)} proficient</small></summary>
+    <div class="prog gtbl">${reg.map(row).join('')}</div></details>` : ''}`;
+}
+
 /* Progress grid */
 // Move a Team Member to Completed (Active = 0). Their submissions then only show on the Completed page.
 async function finishEmp(id) {
@@ -545,14 +685,16 @@ async function finishEmp(id) {
     await reloadEmps(); toast(nameOf(e) + ' moved to Completed'); return true;
   } catch (x) { fail(x); return false; }
 }
-let GSEL = new Set(), gq = '';   // picked Team Member ids (empty = show everyone in the list)
+let GSEL = new Set(), gq = '', gview = 'tasks';   // picked Team Member ids (empty = show everyone in the list); gview: tasks, push or reg (gates)
 function grid() {
   const pool = mineOnly(EMPS);
   const picked = pool.filter(e => GSEL.has(e.id));
   $('#tv').innerHTML = pool.length ? `<div class="row"><div style="max-width:300px"><label id="g-lab">Team Members</label>
     <details class="msel" id="g-msel"><summary aria-labelledby="g-lab" id="g-sum"></summary><div class="mpanel">
       <div class="mtop"><input id="g-q" value="${esc(gq)}" placeholder="Search name or ID" autocomplete="off" autocorrect="off" spellcheck="false"><button type="button" class="btn sec sm" id="g-none">Clear</button></div>
-      <div class="mopts" id="g-opts"></div></div></details></div></div>
+      <div class="mopts" id="g-opts"></div></div></details></div>
+    ${GATES.length ? `<div style="flex:0 1 440px"><label id="g-vlab">Show</label><div class="seg" role="group" aria-labelledby="g-vlab">
+      <button data-gv="tasks" aria-pressed="${gview === 'tasks'}">Tasks</button><button data-gv="push" aria-pressed="${gview === 'push'}">Push gates</button><button data-gv="reg" aria-pressed="${gview === 'reg'}">Regular gates</button></div></div>` : ''}</div>
     <div id="g-table"></div>`
   : `<div class="empty">${scope === 'mine' ? 'You haven’t logged tasks for any Team Member yet.' : 'No Team Members yet. Add one on the Submit tasks page.'}</div>`;
   if (!pool.length) return;
@@ -566,12 +708,30 @@ function grid() {
   };
   const table = () => {
     const ids = GSEL.size && pool.some(e => GSEL.has(e.id)) ? pool.filter(e => GSEL.has(e.id)) : pool;
-    $('#g-table').innerHTML = `<div class="scroll gwide" style="max-height:75vh"><table class="mx"><thead><tr><th>Team Member</th>${TASKS.map(t => `<th class="v" title="${phName(t.phase)}"><span class="ph ${t.phase}"></span>${esc(t.label)}</th>`).join('')}<th class="v tot">Total</th><th class="v tot">Proficient</th></tr></thead>
-    <tbody>${ids.map(e => { const c = PROG[e.id] || {}; return `<tr><td><span class="gname"><button class="link" style="color:var(--ink);padding:0" data-g="${esc(e.id)}" title="${esc(nameOf(e))}">${esc(nameOf(e))}</button></span> <small style="color:var(--muted)">${esc(e.id)}</small><button class="mini" data-fin="${esc(e.id)}" title="Move ${esc(nameOf(e))} to Completed">Completed?</button></td>${TASKS.map(t => { const n = c[t.code] || 0, p = (c._p || {})[t.code]; return `<td class="c ${n ? 'has' : 'lo'} ${p ? 'pf' : ''}" ${p ? 'title="Proficient"' : ''}>${n || '·'}</td>`; }).join('')}<td class="c tot">${c._t || 0}</td><td class="c tot">${profCount(e.id)}</td></tr>`; }).join('')}</tbody></table></div>
-    <p class="hint">Each number is how many times that Team Member has done the task. Green cells are tasks they’re proficient at. Blue dots mark arrival tasks, green mark departure${phases().includes('PUSH') ? ', purple mark push' : ''}. Select a name to open their record, or Completed to move them to the Completed page.</p>`;
+    const gv = GATES.length > 0 && gview !== 'tasks';
+    // Columns are tasks, or the push / regular gates; cells count tasks, or turns worked at that gate
+    const cols = gv ? GATES.filter(g => (gview === 'push') === !!g.push) : TASKS;
+    const src = id => (gv ? GPROG : PROG)[id] || {};
+    const head = gv ? cols.map(g => `<th class="gcol">${esc(g.code)}</th>`).join('')
+      : TASKS.map(t => `<th class="v" title="${phName(t.phase)}"><span class="ph ${t.phase}"></span>${esc(t.label)}</th>`).join('');
+    const hint = gv
+      ? (gview === 'push'
+        ? 'Each number is how many turns that Team Member has worked at the push gate or spot. Green cells are gates they’re proficient at. Check every push gate here before sign-off.'
+        : 'Each number is how many turns that Team Member has worked at the gate. Green cells are gates they’re proficient at.')
+        + ' Done counts the gates in this view they’ve worked at least once.'
+      : `Each number is how many times that Team Member has done the task. Green cells are tasks they’re proficient at. Blue dots mark arrival tasks, green mark departure${phases().includes('PUSH') ? ', purple mark push' : ''}.`;
+    $('#g-table').innerHTML = `<div class="scroll gwide" style="max-height:75vh"><table class="mx"><thead><tr><th>Team Member</th>${head}${gv ? '<th class="v tot">Done</th><th class="v tot">Turns</th>' : '<th class="v tot">Total</th>'}<th class="v tot">Proficient</th></tr></thead>
+    <tbody>${ids.map(e => { const c = src(e.id), key = x => x.code;
+      const cells = cols.map(t => { const n = c[key(t)] || 0, p = (c._p || {})[key(t)]; return `<td class="c ${n ? 'has' : 'lo'} ${p ? 'pf' : ''}" ${p ? 'title="Proficient"' : ''}>${n || '·'}</td>`; }).join('');
+      const tot = gv ? cols.reduce((a, t) => a + (c[t.code] || 0), 0) : (c._t || 0);
+      const nprof = cols.filter(t => (c._p || {})[t.code]).length, done = cols.filter(t => c[t.code]).length;
+      const full = gv && gview === 'push' && done === cols.length;
+      return `<tr><td><span class="gname"><button class="link" style="color:var(--ink);padding:0" data-g="${esc(e.id)}" title="${esc(nameOf(e))}">${esc(nameOf(e))}</button></span> <small style="color:var(--muted)">${esc(e.id)}</small><button class="mini" data-fin="${esc(e.id)}" title="Move ${esc(nameOf(e))} to Completed">Completed?</button></td>${cells}${gv ? `<td class="c tot ${full ? 'pf' : ''}">${done}/${cols.length}</td>` : ''}<td class="c tot">${tot}</td><td class="c tot">${nprof}</td></tr>`; }).join('')}</tbody></table></div>
+    <p class="hint">${hint} Select a name to open their record, or Completed to move them to the Completed page.</p>`;
     $('#g-table').querySelectorAll('[data-g]').forEach(b => b.onclick = () => { sel = b.dataset.g; vmode = 'Team Member'; vView(); });
     $('#g-table').querySelectorAll('[data-fin]').forEach(b => b.onclick = async () => { b.disabled = true; if (await finishEmp(b.dataset.fin)) vView(); else b.disabled = false; });
   };
+  $('#tv').querySelectorAll('[data-gv]').forEach(b => b.onclick = () => { gview = b.dataset.gv; $('#tv').querySelectorAll('[data-gv]').forEach(x => x.setAttribute('aria-pressed', x === b)); table(); });
   $('#g-q').oninput = ev => { gq = ev.target.value; opts(); };
   $('#g-none').onclick = () => { GSEL.clear(); gq = ''; $('#g-q').value = ''; opts(); sumText(); table(); };
   $('#g-msel').addEventListener('toggle', ev => { if (ev.target.open && innerWidth > 700) $('#g-q').focus(); });
@@ -608,13 +768,14 @@ async function loadHist() {
   HD.rows.forEach(r => { r.io = String(r.io || '').trim(); });
   $('#h-tr').innerHTML = '<option value="">All trainers</option>' + HD.trainers.map(t => `<option ${t === H.trainer ? 'selected' : ''}>${esc(t)}</option>`).join('');
   // group task rows back into submissions
-  GROUPS = []; BYG = {};
-  HD.rows.forEach(r => { let g = BYG[r.grp]; if (!g) { g = BYG[r.grp] = { ...r, tasks: [], pf: [] }; GROUPS.push(g); } g.tasks.push(r.task); if (r.prof) g.pf.push(r.task); });
+  GROUPS = []; BYG = {}; ED = null;
+  HD.rows.forEach(r => { let g = BYG[r.grp]; if (!g) { g = BYG[r.grp] = { ...r, tasks: [], pf: [] }; GROUPS.push(g); } g.tasks.push(r.task); if (r.prof) g.pf.push(r.task); if (r.gprof) g.gprof = true; });
   // if the server hit its row limit, the oldest submission may be cut off; leave it for the next load
   if (HD.rows.length >= lim && GROUPS.length > 1) delete BYG[GROUPS.pop().grp];
   renderHist();
 }
 function renderHist() {
+  ED = null;
   const more = HD.rows.length >= lim;
   const pages = Math.max(1, Math.ceil(GROUPS.length / PER));
   if (pg > pages - 1) pg = pages - 1;
@@ -624,10 +785,10 @@ function renderHist() {
   $('#hrows').innerHTML = shown.length ? shown.map(g => {
     const hdr = g.date !== lastDate ? `<h3 class="day">${dayLabel(g.date)}</h3>` : ''; lastDate = g.date;
     const mine = g.trainerEmail.toLowerCase() === ME.email, canDel = ME.isAdmin || mine;
-    return `${hdr}<article class="sub-card ${g.io}">
+    return `${hdr}<article class="sub-card ${g.io}" data-card="${g.grp}">
       <div class="sc-top"><div><button class="link name" data-open-emp="${esc(g.eid)}">${esc(g.trainee)}</button> <small>${esc(g.eid)}</small> <span class="pill ${g.io}">${phName(g.io)}</span></div>
-        <div class="sc-right"><span>by ${esc(g.trainer)}${mine ? ' (you)' : ''}</span>${canDel ? `<button class="link" data-del="${g.grp}">Delete</button>` : ''}</div></div>
-      <div class="sc-line"><span>Gate <b>${esc(g.gate)}</b> &nbsp; Flight <b>${esc(g.flight) || '—'}</b> &nbsp; Tail <b>${esc(g.tail) || '—'}</b> &nbsp; Wk <b>${g.week}</b></span>
+        <div class="sc-right"><span>by ${esc(g.trainer)}${mine ? ' (you)' : ''}</span>${canDel ? `<button class="link ed" data-ed="${g.grp}">Edit</button><button class="link" data-del="${g.grp}">Delete</button>` : ''}</div></div>
+      <div class="sc-line"><span>Gate <b>${esc(g.gate)}</b>${g.gprof ? ' <span class="pfb" title="Marked proficient at this gate">★ proficient</span>' : ''} &nbsp; Flight <b>${esc(g.flight) || '—'}</b> &nbsp; Tail <b>${esc(g.tail) || '—'}</b> &nbsp; Wk <b>${g.week}</b></span>
         <div class="sc-tasks">${g.tasks.map(t => { const p = g.pf.includes(t); return `<span class="tag ${p ? 'pf' : ''}"${p ? ' title="Marked proficient"' : ''}>${esc(TMAP[t] ? TMAP[t].label : t)}${p ? ' ★' : ''}</span>`; }).join('')}</div></div>
       ${g.notes ? `<p class="sc-notes">“${esc(g.notes)}”</p>` : ''}
     </article>`;
@@ -642,11 +803,80 @@ function renderHist() {
     lim += 1000; pg++; await loadHist(); top();
   });
   app.querySelectorAll('[data-open-emp]').forEach(b => b.onclick = () => { sel = b.dataset.openEmp; open = null; vmode = 'Team Member'; vView(); });
+  app.querySelectorAll('[data-ed]').forEach(b => b.onclick = () => editSub(b.dataset.ed));
   app.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => {
     const g = BYG[b.dataset.del];
     if (!confirm(`Delete this submission for ${g.trainee} (${g.tasks.length} task${g.tasks.length > 1 ? 's' : ''}, flight ${g.flight || g.tail}, ${fmtD(g.date)})?`)) return;
     try { await api('submissions/' + g.grp, { method: 'DELETE' }); delete SUM[g.eid]; PROG = null; toast('Deleted submission'); loadHist(); } catch (e) { fail(e); }
   });
+}
+// Edit a whole submission in place: Team Member, date, week, part of the turn, gate, flight, tail, tasks, proficient and notes.
+// Saving keeps the trainer who logged it and when.
+let ED = null;
+async function editSub(grp) {
+  if (ED) renderHist();   // only one open at a time
+  const g = BYG[grp], card = app.querySelector(`[data-card="${grp}"]`); if (!g || !card) return;
+  ED = { grp, orig: g, eid: g.eid, date: g.date, week: String(g.week), io: g.io, gate: String(g.gate || '').toUpperCase(), flight: g.flight || '', tail: g.tail || '',
+         notes: g.notes || '', tasks: new Set(g.tasks), prof: new Set(g.pf), gprof: !!g.gprof };
+  card.innerHTML = '<div class="loading" style="padding:16px">Loading…</div>';
+  try { await summary(ED.eid, true); } catch (e) { fail(e); }
+  if (ED && ED.grp === grp) editRender(card);
+}
+function editRender(card) {
+  const st = ED, g = st.orig, s = SUM[st.eid] || null;
+  const emps = EMPS.some(e => e.id === st.eid) ? EMPS : [{ id: st.eid, first: g.first, last: g.last }].concat(EMPS);
+  card.className = 'sub-card editing ' + st.io;
+  card.innerHTML = `<h2>Edit submission</h2>
+   <div class="grid">
+    <div class="grid g2">
+     <div><label for="x-emp">Team Member</label><select id="x-emp">${emps.map(e => `<option value="${esc(e.id)}" ${e.id === st.eid ? 'selected' : ''}>${esc(nameOf(e))} (${esc(e.id)})</option>`).join('')}</select></div>
+     <div><label for="x-date">Date</label><input id="x-date" type="date" value="${st.date}"></div>
+    </div>
+    <div class="grid g2">
+     <div><label>Training week</label><div class="seg" role="group" aria-label="Training week">
+      <button type="button" data-xw="1" aria-pressed="${st.week === '1'}">Week 1</button><button type="button" data-xw="2" aria-pressed="${st.week === '2'}">Week 2</button></div></div>
+     <div><label>${phases().length > 2 ? 'Arrival, departure or push' : 'Arrival or departure'}</label><div class="seg" role="group" aria-label="Part of the turn">
+      ${phases().map(p => `<button type="button" class="${PHCLS[p]}" data-xio="${p}" aria-pressed="${st.io === p}">${PHBTN[p]}</button>`).join('')}</div></div>
+    </div>
+    <div class="grid g4">
+     <div><label for="x-gate">Gate${GATES.length ? ' / spot' : ''}</label>${gateField('x-gate', st.gate)}</div>
+     <div><label for="x-flight">Flight #</label><input id="x-flight" inputmode="numeric" value="${esc(st.flight)}"></div>
+     <div><label for="x-tail">Tail number</label><input id="x-tail" value="${esc(st.tail)}" autocapitalize="characters"></div>
+    </div>
+    <div class="gx" id="x-gx"></div>
+    <div id="x-tasks"></div>
+    <div><label for="x-notes">Notes (optional)</label><textarea id="x-notes" maxlength="500">${esc(st.notes)}</textarea></div>
+    <p class="hint" style="margin:0">Logged by ${esc(g.trainer)}. Saving keeps them as the trainer.</p>
+    <p class="err" id="x-err" role="alert"></p>
+    <div class="actions" style="margin-top:0"><button type="button" class="btn" id="x-save">Save changes</button><button type="button" class="btn sec" id="x-cancel">Cancel</button></div>
+   </div>`;
+  const q = sel => card.querySelector(sel);
+  const bind = (id, k, up) => q(id).addEventListener('input', ev => { st[k] = up ? ev.target.value.toUpperCase() : ev.target.value; });
+  bind('#x-flight', 'flight', 1); bind('#x-tail', 'tail', 1); bind('#x-notes', 'notes');
+  q('#x-date').onchange = ev => { st.date = ev.target.value; };
+  card.querySelectorAll('[data-xw]').forEach(b => b.onclick = () => { st.week = b.dataset.xw; editRender(card); });
+  card.querySelectorAll('[data-xio]').forEach(b => b.onclick = () => { st.io = b.dataset.xio; editRender(card); });
+  q('#x-emp').onchange = async ev => {
+    st.eid = ev.target.value;   // tasks, proficient marks and gate stay with the submission
+    try { await summary(st.eid, true); } catch (e) { fail(e); }
+    if (ED === st) editRender(card);
+  };
+  bindGate(q('#x-gate'), st, () => gateExtra(q('#x-gx'), st, SUM[st.eid], st.grp));
+  gateExtra(q('#x-gx'), st, s, st.grp);
+  renderTasks(q('#x-tasks'), st, s, st.grp);
+  q('#x-cancel').onclick = () => { renderHist(); };
+  q('#x-save').onclick = async () => {
+    const err = q('#x-err');
+    const miss = [!st.date && 'date', !st.gate && 'gate', !st.flight && !st.tail && 'flight # or tail number', !st.tasks.size && 'at least one task'].filter(Boolean);
+    if (miss.length) { err.textContent = 'Still needed: ' + miss.join(', ') + '.'; return; }
+    card.querySelectorAll('.actions .btn').forEach(b => b.disabled = true);
+    try {
+      await api('submissions/' + st.grp, { method: 'PUT', body: { date: st.date, employeeId: st.eid, week: Number(st.week), phase: st.io, gate: st.gate, flight: st.flight, tail: st.tail, notes: st.notes,
+        tasks: [...st.tasks], proficient: [...st.prof].filter(t => st.tasks.has(t)), gateProficient: !!(st.gprof && GMAP[st.gate]) } });
+      delete SUM[g.eid]; delete SUM[st.eid]; PROG = null; ED = null;
+      toast('Saved changes to ' + nameOf(empBy(st.eid) || g)); loadHist();
+    } catch (e) { err.textContent = e.message; card.querySelectorAll('.actions .btn').forEach(b => b.disabled = false); }
+  };
 }
 function dayLabel(d) {
   if (d === today()) return 'Today';
@@ -656,9 +886,9 @@ function dayLabel(d) {
   return new Date(d + 'T12:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
 }
 function downloadCsv(rows, name) {
-  const h = ['Date', 'EmployeeID', 'Team Member', 'Task', 'Phase', 'Proficient', 'Gate', 'Flight', 'Tail', 'Week', 'Trainer', 'Notes'];
+  const h = ['Date', 'EmployeeID', 'Team Member', 'Task', 'Phase', 'Proficient', 'Gate', 'Push gate', 'Gate proficient', 'Flight', 'Tail', 'Week', 'Trainer', 'Notes'];
   const qv = v => '"' + String(v ?? '').replace(/"/g, '""') + '"';
-  const csv = [h.join(',')].concat(rows.map(r => [r.date, r.eid, r.trainee, TMAP[r.task] ? TMAP[r.task].label : r.task, phName(r.io), r.prof ? 'Yes' : '', r.gate, r.flight, r.tail, r.week, r.trainer, r.notes].map(qv).join(','))).join('\r\n');
+  const csv = [h.join(',')].concat(rows.map(r => [r.date, r.eid, r.trainee, TMAP[r.task] ? TMAP[r.task].label : r.task, phName(r.io), r.prof ? 'Yes' : '', r.gate, isPushGate(r.gate) ? 'Yes' : '', r.gprof ? 'Yes' : '', r.flight, r.tail, r.week, r.trainer, r.notes].map(qv).join(','))).join('\r\n');
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob(['\ufeff' + csv], { type: 'text/csv' }));
   a.download = name + '-' + today() + '.csv'; a.click();
@@ -889,7 +1119,7 @@ function doneRender() {
   : '<div class="empty">No finished Team Members match that search.</div>';
   $('#d-log').innerHTML = rows.length ? `<div class="scroll" style="max-height:70vh"><table><thead><tr><th>Date</th><th>Team Member</th><th>ID</th><th>Task</th><th>Phase</th><th>Proficient</th><th>Gate</th><th>Flight</th><th>Tail</th><th>Week</th><th>Trainer</th><th>Notes</th></tr></thead><tbody>
     ${rows.map(r => `<tr><td>${fmtD(r.date)}</td><td>${esc(r.trainee)}</td><td>${esc(r.eid)}</td><td>${esc(TMAP[r.task] ? TMAP[r.task].label : r.task)}</td>
-      <td>${phName(r.io)}</td><td>${r.prof ? '★ Yes' : ''}</td><td>${esc(r.gate)}</td><td>${esc(r.flight) || '—'}</td><td>${esc(r.tail) || '—'}</td>
+      <td>${phName(r.io)}</td><td>${r.prof ? '★ Yes' : ''}</td><td>${esc(r.gate)}${r.gprof ? ' ★' : ''}</td><td>${esc(r.flight) || '—'}</td><td>${esc(r.tail) || '—'}</td>
       <td>${r.week}</td><td>${esc(r.trainer)}</td><td>${esc(r.notes)}</td></tr>`).join('')}
   </tbody></table></div>` : `<div class="empty">${emps.length ? 'No tasks were logged for these Team Members.' : 'No tasks match that search.'}</div>`;
   const csv = $('#d-csv');
@@ -936,11 +1166,11 @@ function showStation() {
 // Forget everything from the old station or program and load the new one
 async function reloadAll(msg) {
   Object.keys(SUM).forEach(k => delete SUM[k]);
-  PROG = null; sel = null; open = null; q = ''; GSEL.clear(); gq = ''; dq = ''; lastPick = '';
+  PROG = null; GPROG = {}; ED = null; sel = null; open = null; q = ''; GSEL.clear(); gq = ''; dq = ''; lastPick = ''; setGates([]);
   H = { trainer: '', task: '', who: '', from: '', to: '' }; lim = 500; F = null; RD = null; RSEL = null;
   showStation();
   try {
-    [TASKS, EMPS] = await Promise.all([api('tasks'), api('employees')]);
+    [TASKS, EMPS] = await Promise.all([api('tasks'), api('employees'), api('gates').catch(() => []).then(setGates)]);
     TMAP = Object.fromEntries(TASKS.map(t => [t.code, t]));
     freshForm(); await loadToday();
   } catch (e) { fail(e); }
@@ -965,7 +1195,7 @@ document.querySelectorAll('nav button').forEach(b => b.onclick = () => go(b.data
     const saved = lsGet('rtt-station');
     STATION = ME.stations.includes(saved) ? saved : ME.station;
     showStation();
-    [TASKS, EMPS] = await Promise.all([api('tasks'), api('employees')]);
+    [TASKS, EMPS] = await Promise.all([api('tasks'), api('employees'), api('gates').catch(() => []).then(setGates)]);
     TMAP = Object.fromEntries(TASKS.map(t => [t.code, t]));
     freshForm(); await loadToday(); go('log');
   } catch (e) { app.innerHTML = `<div class="empty">${esc(e.message)}${ME ? '' : '<br><br><a href="/.auth/logout">Sign out</a>'}</div>`; }

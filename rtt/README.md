@@ -18,7 +18,7 @@ The app has two parts. On a phone, they're buttons at the bottom of the screen; 
 2. They pick the trainee by typing part of a name or employee ID. If the trainee isn't on the list yet, the trainer can add them right there.
 3. Week 1 or 2 is filled in from the trainee's record, and the trainer can change it.
 4. They choose **Arrival (In)** or **Departure (Out)**. Only that part of the turn's tasks are shown.
-5. They enter the gate, flight number and tail number.
+5. They enter the gate, flight number and tail number. Where the station has a gate list (LIT at SEA), Gate is a type-to-search dropdown instead of free text, so gates are always written the same way. Push gates/spots show a purple **PUSH** badge. Once a gate is picked, a **Proficient at [gate]** checkbox appears next to it (or ★ if the trainee is already proficient there).
 6. They tap every task the trainee did. Each task button shows how many times this trainee has done it so far. A selected task shows a **Proficient** checkbox underneath; the trainer ticks it when the trainee can do that task on their own. There's no set number of times required. Once a task is marked proficient it shows **★ Proficient** and the checkbox no longer appears for it.
 7. They add notes if needed and submit.
 
@@ -29,14 +29,15 @@ The app has two parts. On a phone, they're buttons at the bottom of the screen; 
 **View submissions** has three views. A switch at the top shows everyone's trainees or only the trainer's own.
 
 - **By trainee:** one trainee's count for every task, when each was last done, and which tasks they're proficient at (with the date and trainer who first marked it). Tapping a task lists every time it was done.
-- **All submissions:** a feed of submissions, newest first, with filters and a CSV download.
+- **All submissions:** a feed of submissions, newest first, with filters and a CSV download. **Edit** opens the submission in place to change the Team Member, date, week, part of the turn, gate, flight, tail, tasks, proficient marks and notes. Saving keeps the original trainer and time.
 - **Progress grid:** every trainee as a row and every task as a column, with counts in each cell. Proficient tasks are green with ★, and a Proficient column totals them.
+  Where the station has a gate list, a **Show** switch changes the columns to **Push gates** or **Regular gates**: each cell counts the turns worked at that gate, green cells are gates they're proficient at, and **Done** shows how many of the gates in that view they've worked (green when every push gate is done).
 
 ---
 
 ## OJT and LIT trackers
 
-The program dropdown in the header switches between the **OJT tracker** and the **LIT tracker**. They work the same way but are completely separate: each has its own trainees, task list, submissions, completed list and shift reports. LIT adds a third part of the turn, **Push**, next to Arrival and Departure. The page sends the program in the `X-Program` header; table names come from `PROGRAMS` in `api/src/shared.js`, and both task lists are in `api/src/taskList.js`.
+The program dropdown in the header switches between the **OJT tracker** and the **LIT tracker**. They work the same way but are completely separate: each has its own trainees, task list, submissions, completed list and shift reports. LIT adds a third part of the turn, **Push**, next to Arrival and Departure. Gate lists (and which gates are push gates) are per program and station in `api/src/gateList.js`; a program/station without one keeps the free-text Gate box. The page sends the program in the `X-Program` header; table names come from `PROGRAMS` in `api/src/shared.js`, and both task lists are in `api/src/taskList.js`.
 
 ---
 
@@ -46,7 +47,7 @@ The program dropdown in the header switches between the **OJT tracker** and the 
 |---|---|---|
 | `src/` | Azure Static Web Apps | The web page (`index.html`) and sign-in settings (`staticwebapp.config.json`) |
 | `api/` | Azure Functions, run by Static Web Apps | Reads and saves data, and checks who is signed in |
-| `database/` | Azure SQL Database | `schema.sql` creates all tables for a new install; `2026-10-lit-tables.sql` adds the LIT tables to an existing one; `2026-11-proficient.sql` adds the `Proficient` column to both task logs |
+| `database/` | Azure SQL Database | `schema.sql` creates all tables for a new install; `2026-10-lit-tables.sql` adds the LIT tables to an existing one; `2026-11-proficient.sql` adds the `Proficient` column to both task logs; `2026-11-gate-proficient.sql` adds `GateProficient` |
 | — | Microsoft Entra ID | Company sign-in. Only accounts in your tenant can get in |
 
 ### The database
@@ -75,6 +76,7 @@ The program dropdown in the header switches between the **OJT tracker** and the 
 | `Gate`, `Flight`, `Tail` | Flight details. A gate is required, plus a flight or tail number |
 | `Notes` | Optional trainer notes |
 | `Proficient` | 1 = the trainer marked the trainee proficient at this task on this submission. A task counts as proficient once any row for it has 1; deleting that submission removes it |
+| `GateProficient` | 1 = the trainer marked the trainee proficient at this submission's gate (same on every row of the submission) |
 | `TrainerEmail`, `TrainerName` | Who logged it, taken from their sign-in |
 | `CreatedAt` | When it was saved |
 

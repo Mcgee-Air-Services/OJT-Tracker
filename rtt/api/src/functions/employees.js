@@ -117,7 +117,7 @@ app.http('employeeEdit', {
   })
 });
 
-// GET one trainee's full record: counts per task, proficient tasks, plus every entry
+// GET one trainee's full record: counts per task, proficient tasks, plus every entry (each with its gate and gate-proficient flag)
 app.http('employeeSummary', {
   methods: ['GET'], authLevel: 'anonymous', route: 'employees/{id}/summary',
   handler: secured(async (req, ctx, user) => {
@@ -127,8 +127,8 @@ app.http('employeeSummary', {
       .query(`SELECT EmployeeId AS id, FirstName AS first, LastName AS last, Active AS active FROM ${user.t.emp} WHERE EmployeeId=@id AND Station=@st`);
     if (!e.recordset.length) return json(404, { error: 'No trainee has that ID.' });
     const rows = await pool.request().input('id', sql.VarChar(20), id).query(`
-      SELECT Id AS id, CONVERT(char(10), LogDate, 23) AS date, TaskCode AS task, RTRIM(Phase) AS io, Week AS week,
-             Gate AS gate, Flight AS flight, Tail AS tail, Notes AS notes, Proficient AS prof, TrainerName AS trainer, TrainerEmail AS trainerEmail
+      SELECT Id AS id, EntryGroupId AS grp, CONVERT(char(10), LogDate, 23) AS date, TaskCode AS task, RTRIM(Phase) AS io, Week AS week,
+             UPPER(Gate) AS gate, Flight AS flight, Tail AS tail, Notes AS notes, Proficient AS prof, GateProficient AS gprof, TrainerName AS trainer, TrainerEmail AS trainerEmail
       FROM ${user.t.log} WHERE EmployeeId=@id ORDER BY LogDate DESC, Id DESC`);
     const recs = rows.recordset, counts = {};
     recs.forEach(r => { counts[r.task] = (counts[r.task] || 0) + 1; });
