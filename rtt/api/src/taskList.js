@@ -19,6 +19,7 @@ module.exports = {
     { code: 'power', label: 'Power', phase: 'IN' },
     { code: 'connect_pca', label: 'Connect PCA', phase: 'IN' },
     { code: 'install_tailstand', label: 'Install tail stand', phase: 'IN' },
+    { code: 'ran_cargo', label: 'Ran cargo', phase: 'IN' },
     // Departure
     { code: 'water', label: 'Water', phase: 'OUT' },
     { code: 'towbar', label: 'Connect towbar', phase: 'OUT' },
