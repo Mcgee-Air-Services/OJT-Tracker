@@ -144,6 +144,13 @@ th{background:var(--soft);font-weight:700;position:sticky;top:0}
 .logo{display:flex;align-items:center;gap:10px;flex-shrink:0}
 .logo img{height:20px;width:auto;display:block}
 .apptitle{font:700 22px/1 var(--cond);letter-spacing:.02em;color:var(--hdrtext);padding-left:10px;border-left:1px solid rgba(255,255,255,.35);white-space:nowrap}
+.mid{display:contents}
+/* Wide screens: logo pinned left, user pinned right, the middle lines up with the page below */
+@media (min-width:1180px){
+  .bar{max-width:none;display:grid;grid-template-columns:minmax(max-content,1fr) minmax(0,1068px) minmax(max-content,1fr);gap:24px}
+  .mid{display:flex;align-items:center;gap:12px;min-width:0}
+  .me{justify-self:end;margin-left:0}
+}
 @media (max-width:520px){.logo img{height:18px}.apptitle{font-size:18px;padding-left:10px}}
 .msel{position:relative}
 .msel summary{list-style:none;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 10px;min-height:38px;font-size:15px;border:1px solid var(--line);border-radius:4px;background:var(--panel);cursor:pointer;font-weight:600}
@@ -248,13 +255,13 @@ th{background:var(--soft);font-weight:700;position:sticky;top:0}
 </style>
 </head>
 <body>
-<header><div class="bar"><div class="logo"><img src="/mcgee-logo.svg" alt="McGee Air Services"><span class="apptitle">OJT Tracker</span></div><div class="brand" id="brand"></div>
+<header><div class="bar"><div class="logo"><img src="/mcgee-logo.svg" alt="McGee Air Services"><span class="apptitle">OJT Tracker</span></div><div class="mid"><div class="brand" id="brand"></div>
 <nav aria-label="Main">
 <button data-v="log" aria-current="page"><span class="ico" aria-hidden="true">＋</span>Submit tasks</button>
 <button data-v="view"><span class="ico" aria-hidden="true">☰</span>View submissions</button>
 <button data-v="report"><span class="ico" aria-hidden="true">✉</span>Shift report</button>
 <button data-v="done"><span class="ico" aria-hidden="true">✓</span>Completed</button>
-</nav><div class="me" id="me"></div></div></header>
+</nav></div><div class="me" id="me"></div></div></header>
 <main id="app"><div class="loading">Signing you in…</div></main>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
